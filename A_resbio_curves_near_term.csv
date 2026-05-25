@@ -1,0 +1,11 @@
+# File: A_resbio_curves.csv
+# Source: BT23 ORNL near_term scenario
+# Units: NA
+# Description: Fitted from BT23 county data
+# Column types: nnnni
+# ----------
+price,ag,For,Mill,Jatr
+0.0,0.0,0.0,0.0,0
+1.2,0.2647,0.2647,0.2647,1
+2.0,0.5,0.5,0.5,1
+6.0,0.9,0.9,0.9,1

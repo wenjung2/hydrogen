@@ -1,0 +1,14 @@
+# File: A_resbio_curves.csv
+# Original source: BT23 ORNL Billion-Ton Report 2023
+# Title: A_resbio_curves
+# Units: NA
+# Description: Residue biomass fraction by price — BT23 mature_market scenario
+# GDP deflator 2022->2005: 0.693
+# LHV source: btu_ton field in BT23 data
+# Column types: nnnni
+# ----------
+price,ag,For,Mill,Jatr
+0.0,0.0,0.0,0.0,0
+1.2,0.0026,0.3902,0.3902,1
+2.0,0.1333,0.64,0.64,1
+6.0,0.999,0.9412,0.9412,1

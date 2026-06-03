@@ -16,6 +16,10 @@ from biorefineries.cellulosic.chemicals import create_cellulosic_ethanol_chemica
 
 _cal2joule=4.184
 
+def set_rho(single_phase_chemical, rho):
+    V = fn.rho_to_V(rho, single_phase_chemical.MW)
+    single_phase_chemical.V.add_model(V, top_priority=True)
+    
 #%% 
 def create_H2_chemicals():
     chems=tmo.Chemicals([])
@@ -29,6 +33,11 @@ def create_H2_chemicals():
     HCOOH = tmo.Chemical('HCOOH')
     
     Char = tmo.Chemical('Char', search_ID='carbon')
+    
+    Fe2O3 = tmo.Chemical('Fe2O3', search_ID='Fe2O3', phase='s')
+    set_rho(Fe2O3, 1540)
+    CuO = tmo.Chemical('CuO', search_ID='CuO', phase='s')
+    set_rho(CuO, 1540)
     
     phase_change_chemicals = ['CO2', 'CH3OH', 'HCOOH']
 
@@ -51,6 +60,8 @@ def create_H2_chemicals():
     chems.append(MeOH)
     chems.append(HCOOH)
     chems.append(Char)
+    chems.append(Fe2O3)
+    chems.append(CuO)
     cellulosic_ethanol_chems = create_cellulosic_ethanol_chemicals()
     chems.extend([i for i in cellulosic_ethanol_chems if i.ID not in chems])
     chems.compile()

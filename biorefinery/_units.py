@@ -188,28 +188,48 @@ class DecompositionReactor(bst.Unit):
             tmo.Reaction('Extract -> 6Char + 6Water', reactant='Extract', X=1.0),
             # CH1.57O0.31N0.29S0.007 (NREL protein, per mol basis)
             tmo.Reaction(
-                'Protein -> 1.57Char + 0.31Water + 0.033H2 + 0.29NH3 + 0.007H2S',
+                'Protein -> Char + 0.31Water + 0.033H2 + 0.29NH3 + 0.007H2S',
                 reactant='Protein', X=1.0,
             ),
         ])
         
     def _run(self):
         feed = self.ins[0]
-        out  = self.outs[0]
+        out = self.outs[0]
+
         out.copy_like(feed)
+
+        # Perform decomposition
         self.reactions(out)
-        # Include liquid so Water from RYIELD is not dropped (was 'L' vs only g,s)
+
+        # Create multistream
         out.phases = ('g', 'l', 's')
-        for comp in ('H2', 'NH3', 'H2S'):
-            n = float(np.asarray(out.imol[comp]).sum())
-            out.imol['g', comp] = n
-        for comp in ('Char', 'Ash'):
-            n = float(np.asarray(out.imol[comp]).sum())
-            out.imol['s', comp] = n
-        n = float(np.asarray(out.imol['Water']).sum())
-        out.imol['l', 'Water'] = n
-        out.imol['g', 'Water'] = 0
-        out.imol['s', 'Water'] = 0
+
+        # Save total amounts BEFORE reassigning phases
+        H2    = out.imol['H2']
+        NH3   = out.imol['NH3']
+        H2S   = out.imol['H2S']
+        Water = out.imol['Water']
+        Char  = out.imol['Char']
+        Ash   = out.imol['Ash']
+
+        # Clear all phase allocations
+        out.imol['g'] = 0
+        out.imol['l'] = 0
+        out.imol['s'] = 0
+
+        # Assign desired phases
+        out.imol['g', 'H2'] = H2
+        out.imol['g', 'NH3'] = NH3
+        out.imol['g', 'H2S'] = H2S
+
+        out.imol['l', 'Water'] = Water
+
+        out.imol['s', 'Char'] = Char
+        out.imol['s', 'Ash'] = Ash
+    
+
+
 
 
 class GasifierFeedPreparer(bst.Unit):
@@ -309,8 +329,8 @@ class WaterGasShiftReactor(bst.Unit):
     """
     _units = {'Syngas flowrate': 'kg/hr'}
     
-    _N_ins = 1
-    _N_outs = 1
+    _N_ins = 2
+    _N_outs = 2
 
     def _init(self, T, P):
         self.T = T
@@ -346,6 +366,11 @@ class WaterGasShiftReactor(bst.Unit):
         out.copy_like(feed)
         out.T = self.T
         out.P = self.P
+        
+        fresh_catalyst = self.ins[1]
+        spent_catalyst = self.outs[1]
+        
+        spent_catalyst.copy_like(fresh_catalyst)
 
         # Molar flows
         n_CO  = feed.imol['CO']
@@ -462,8 +487,11 @@ class WaterGasShiftReactor(bst.Unit):
         self.add_heat_utility(self.Hnet, self.T)
 
 
-@cost(basis='H2 product flow', ID='PSA system', S=32.52, units='kg/s',
-      CE=CEPCI_by_year[2007], cost=34.36e6, n=0.6, BM=1.5)
+
+
+
+@cost(basis='Inlet flow', ID='PSA system', S=4.74*3600, units='kmol/hr',
+      CE=CEPCI_by_year[2007], cost=27.96e6, n=0.6, BM=1.0)
 class PSASeparator(bst.Unit):
     """
     Pressure swing adsorption (PSA) for H2 purification from shifted syngas.
@@ -471,12 +499,19 @@ class PSASeparator(bst.Unit):
     Surrogate of the H2A block: feed near 370 psia & 43 C, activated-carbon
     style sharp split — configurable H2 recovery and dry product purity.
 
+    Mass balance is a configurable H2 split. Electricity for bed pressure drop,
+    feed pumping, and regeneration (purge) pumping follows BioSTEAM's built-in
+    :class:`~biosteam.units.adsorption.AdsorptionColumn` pump model via an
+    internal auxiliary unit (Kozeny–Carman / Ergun ΔP + :class:`~biosteam.units.Pump`).
+
+    Capital cost uses 10.1016/j.renene.2024.120259 (``@cost`` on inlet flow).
+
     Parameters
     ----------
     P_high : float
         Adsorption / feed pressure [Pa]. Defaults to inlet stream P.
     P_low : float
-        Desorption (purge) pressure [Pa]; used for vacuum-duty estimate.
+        Regeneration / purge pressure [Pa] (``regeneration_fluid`` P).
     T : float
         Operating temperature [K]; defaults to inlet T.
     H2_recovery : float
@@ -484,25 +519,39 @@ class PSASeparator(bst.Unit):
     H2_purity_dry : float
         Target dry-basis H2 mole fraction in product (e.g. 0.99 for H2A).
     n_beds : int
-        Number of parallel beds (H2 PSA commonly 4–6).
+        Number of adsorption vessels (mapped to 2- or 3-column trains).
     void_fraction : float
         Bed void fraction for volume sizing.
     adsorbent_density : float
         Bulk adsorbent density [kg/m3].
     cycle_time : float
         Cycle time [min] (adsorption + blowdown + purge + repressurization).
+    adsorbate : str, optional
+        Species removed in the auxiliary :class:`~biosteam.units.AdsorptionColumn`
+        for power sizing. Defaults to the dominant non-H2 impurity in the feed.
+    superficial_velocity : float
+        Superficial gas velocity for the auxiliary column [m/hr].
+    adsorbent : str
+        Adsorbent name for the auxiliary column (e.g. ``'MolecularSieves'``).
+    isotherm_model : str or callable
+        Isotherm for auxiliary bed sizing (``'Langmuir'``, ``'Freundlich'``, or callable).
+    isotherm_args : tuple
+        Parameters for ``isotherm_model``.
     """
     _N_ins = 1
     _N_outs = 2
     _units = {
-        'H2 product flow': 'kg/s',
+        'Inlet flow': 'kmol/hr',
         'Syngas feed flow': 'kg/hr',
         'Number of beds': '-',
         'Bed volume per bed': 'm^3',
         'Total adsorbent mass': 'kg',
         'H2 recovery': '-',
         'H2 purity (dry)': '-',
-        'Vacuum duty (est.)': 'kW',
+        'Bed pressure drop': 'Pa',
+        'Feed pump power': 'kW',
+        'Regeneration pump power': 'kW',
+        'Adsorption electricity': 'kW',
     }
 
     def __init__(
@@ -519,6 +568,11 @@ class PSASeparator(bst.Unit):
         void_fraction=0.40,
         adsorbent_density=550,
         cycle_time=10.0,
+        adsorbate=None,
+        superficial_velocity=720.0,
+        adsorbent='MolecularSieves',
+        isotherm_model='Langmuir',
+        isotherm_args=(0.05, 40.0),
     ):
         super().__init__(ID, ins, outs)
         self.P_high = P_high
@@ -530,6 +584,152 @@ class PSASeparator(bst.Unit):
         self.void_fraction = void_fraction
         self.adsorbent_density = adsorbent_density
         self.cycle_time = cycle_time
+        self.adsorbate = adsorbate
+        self.superficial_velocity = superficial_velocity
+        self.adsorbent_name = adsorbent
+        self.isotherm_model = isotherm_model
+        self.isotherm_args = isotherm_args
+        self._load_components()
+
+    def _load_components(self):
+        regen = Stream(phase='g', thermo=self.thermo)
+        adsorbent_in = Stream(phase='l', thermo=self.thermo)
+        # register=False: sizing/power only; capital is from @cost('PSA system')
+        self.auxiliary(
+            'adsorption',
+            bst.AdsorptionColumn,
+            ins=(self.ins[0], regen, adsorbent_in),
+            outs=('', '', ''),
+            register=False,
+            adsorbate=self.adsorbate or 'CO2',
+            regeneration_fluid={'H2': 1.0},
+            cycle_time=self.cycle_time / 60.0,
+            superficial_velocity=self.superficial_velocity,
+            void_fraction=self.void_fraction,
+            rho_adsorbent=self.adsorbent_density,
+            adsorbent=self.adsorbent_name,
+            isotherm_model=self.isotherm_model,
+            isotherm_args=self.isotherm_args,
+            regeneration_isotherm_model=self.isotherm_model,
+            regeneration_isotherm_args=self.isotherm_args,
+            LUB_forced=0.6096,
+            P=self.P_high or 101325,
+            N_columns=3,
+        )
+
+    def _pick_adsorbate(self, feed):
+        if self.adsorbate:
+            return self.adsorbate
+        skip = {'H2', 'Water', 'H2O'}
+        best_ID, best_n = 'CO2', 0.0
+        for ID in feed.chemicals.IDs:
+            if ID in skip:
+                continue
+            n = float(feed.imol[ID])
+            if n > best_n:
+                best_ID, best_n = ID, n
+        return best_ID
+
+    def _bed_train_configuration(self):
+        """Map ``n_beds`` to BioSTEAM's 2/3-column trains and parallel count."""
+        n = self.n_beds
+        if n <= 2:
+            return n, 1
+        if n % 3 == 0:
+            return 3, n // 3
+        if n % 2 == 0:
+            return 2, n // 2
+        return 3, int(ceil(n / 3))
+
+    def _regeneration_fluid_spec(self, T):
+        return {'H2': 1.0, 'T': T, 'P': self.P_low, 'phase': 'g'}
+
+    def _update_adsorption_auxiliary(self, feed, P, T):
+        ads = self.adsorption
+        N_columns, n_trains = self._bed_train_configuration()
+        adsorbate = self._pick_adsorbate(feed)
+        ads.adsorbate = adsorbate
+        ads.P = P
+        ads.cycle_time = self.cycle_time / 60.0
+        ads.superficial_velocity = self.superficial_velocity
+        ads.void_fraction = self.void_fraction
+        ads.rho_adsorbent = self.adsorbent_density
+        ads.adsorbent = self.adsorbent_name
+        ads.N_columns = N_columns
+        ads.regeneration_fluid = self._regeneration_fluid_spec(T)
+        self.parallel['adsorption'] = n_trains
+
+    def _adsorption_bed_pressure_drop(self, ads, stream, velocity_m_per_hr):
+        """Bed ΔP via BioSTEAM's ``adsorption_bed_pressure_drop`` (Ergun / Kozeny–Carman)."""
+        from biosteam.units.adsorption import adsorption_bed_pressure_drop
+        return adsorption_bed_pressure_drop(
+            D=ads.particle_diameter,
+            rho=stream.rho,
+            mu=stream.get_property('mu', 'kg/m/s'),
+            epsilon=ads.void_fraction,
+            u=velocity_m_per_hr / 3600.0,
+            L=ads.total_length,
+        )
+
+    def _regeneration_superficial_velocity(self, ads):
+        """Solve purge velocity when possible; BioSTEAM names the objective ``_regeneration_time_objective``."""
+        if not ads.regeneration_fluid or ads.column_length <= 0:
+            return ads.superficial_velocity
+        if not hasattr(ads, '_estimate_regeneration_time'):
+            ads._estimate_regeneration_time = ads._regeneration_time_objective
+        try:
+            return ads._solve_regeneration_velocity()
+        except Exception:
+            return ads.superficial_velocity
+
+    def _design_adsorption_electricity(self, ads, feed, P, T):
+        """
+        Feed and regeneration pump power from :class:`~biosteam.units.AdsorptionColumn`
+        sizing (``_size_columns`` + Ergun ΔP + :class:`~biosteam.units.Pump`).
+
+        No auxiliary capital or pump purchase costs are added — ``@cost`` covers
+        the whole PSA system installed cost.
+        """
+        ads._size_columns()
+        n_trains = self.parallel.get('adsorption', 1)
+        feed_pump_kW = regen_pump_kW = 0.0
+        dP = 0.0
+        if ads.column_length > 0:
+            dP = self._adsorption_bed_pressure_drop(ads, feed, ads.superficial_velocity)
+            pump = ads.pump
+            pump.ins[0].copy_like(feed)
+            pump.outs[0].copy_like(feed)
+            pump.outs[0].P = P
+            pump.P = max(P - feed.P, 0.0) + dP
+            pump.simulate()
+            feed_pump_kW = pump.power_utility.consumption
+            pump.baseline_purchase_costs.clear()
+            pump.purchase_costs.clear()
+            pump.installed_costs.clear()
+            if ads.regeneration_fluid:
+                regen_u = self._regeneration_superficial_velocity(ads)
+                regen_feed = ads.ins[1]
+                regen_feed.reset(**self._regeneration_fluid_spec(T))
+                regen_out = ads.outs[1]
+                regen_out.copy_like(regen_feed)
+                dP_regen = self._adsorption_bed_pressure_drop(ads, regen_feed, regen_u)
+                rpump = ads.regeneration_pump
+                rpump.ins[0].copy_like(regen_feed)
+                rpump.outs[0].copy_like(regen_out)
+                rpump.P = max(regen_out.P - regen_feed.P, 0.0) + dP_regen
+                rpump.simulate()
+                regen_pump_kW = rpump.power_utility.consumption
+                rpump.baseline_purchase_costs.clear()
+                rpump.purchase_costs.clear()
+                rpump.installed_costs.clear()
+        total_kW = (feed_pump_kW + regen_pump_kW) * n_trains
+        self.add_power_utility(total_kW)
+        return (
+            feed_pump_kW * n_trains,
+            regen_pump_kW * n_trains,
+            dP,
+            total_kW,
+        )
 
     def _run(self):
         feed = self.ins[0]
@@ -595,34 +795,27 @@ class PSASeparator(bst.Unit):
         dry_prod = product.F_mol - product.imol['Water'] - max(product.imol['H2O'], 0)
         y_H2_dry = float(product.imol['H2']) / dry_prod if dry_prod > 0 else 0.0
 
-        # Rough vacuum power: isothermal compression work estimate for blowdown
-        # W ~ n_tail * R * T * ln(P_high/P_low) / eta, scaled by cycles/hr
-        tail = self.outs[1]
-        n_tail = max(tail.F_mol, 1e-6)
-        eta_vac = 0.70
-        if P > self.P_low:
-            W_kJ_hr = (
-                n_tail * 1000 * R * T * np.log(P / self.P_low) / eta_vac
-                * (60 / self.cycle_time)
-            )
-        else:
-            W_kJ_hr = 0.0
-        vacuum_kW = W_kJ_hr / 3600
+        # BioSTEAM AdsorptionColumn pump model (bed ΔP + feed & regeneration pumps)
+        self._update_adsorption_auxiliary(feed, P, T)
+        feed_pump_kW, regen_pump_kW, dP, adsorption_kW = self._design_adsorption_electricity(
+            self.adsorption, feed, P, T
+        )
 
         Design = self.design_results
-        Design['H2 product flow'] = product.imass['H2'] / 3600
+        Design['Inlet flow'] = feed.F_mol
         Design['Syngas feed flow'] = feed.F_mass
         Design['Number of beds'] = self.n_beds
         Design['Bed volume per bed'] = V_m3_per_bed
         Design['Total adsorbent mass'] = m_ads
         Design['H2 recovery'] = self.H2_recovery
         Design['H2 purity (dry)'] = y_H2_dry
-        Design['Vacuum duty (est.)'] = vacuum_kW
-        if vacuum_kW > 0:
-            self.power_utility.consumption = vacuum_kW
+        Design['Bed pressure drop'] = dP
+        Design['Feed pump power'] = feed_pump_kW
+        Design['Regeneration pump power'] = regen_pump_kW
+        Design['Adsorption electricity'] = adsorption_kW
 
-    def _cost(self):
-        pass
+
+
 
 
 from scipy.optimize import minimize

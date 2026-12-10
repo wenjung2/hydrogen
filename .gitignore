@@ -1,0 +1,43 @@
+# Python bytecode and runtime caches
+**/__pycache__/
+*.py[cod]
+*.pyo
+.numba_cache/
+.cache/
+
+# Local scratch and tool-generated files
+.codex_tmp/
+tmp/
+**/tmps/
+outputs/
+**/.ipynb_checkpoints/
+
+# Generated analysis results, including uncertainty checkpoints
+/results/
+/biorefinery/analyses/results/
+
+# Excel files, except the active model input workbook
+*.xls
+*.xlsx
+*.xlsm
+*.xlsb
+!/biorefinery/analyses/parameter_distributions/parameter-distributions_full.xlsx
+
+# Microsoft Office lock files
+~$*
+**/~$*
+
+# Build, test, and profiling artifacts
+dist/
+MANIFEST
+.coverage
+.coveralls.yml
+htmlcov/
+_build/
+prof/
+*Pyreverse*
+monkeytype.sqlite3
+*.spyproject*
+
+# Local publishing configuration
+.pypirc
